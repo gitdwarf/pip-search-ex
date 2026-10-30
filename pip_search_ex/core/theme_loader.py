@@ -54,7 +54,8 @@ def _parse_theme_file(file):
         if missing:
             return name, f"missing required colour keys: {', '.join(sorted(missing))}"
 
-        return name, {"aliases": aliases, "colors": colors}
+        plain = root.attrib.get("plain", "").strip().lower() in ("true", "1", "yes")
+        return name, {"aliases": aliases, "colors": colors, "plain": plain}
 
     except ET.ParseError as e:
         return Path(str(file)).stem, f"XML parse error: {e}"

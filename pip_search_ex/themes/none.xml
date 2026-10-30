@@ -1,4 +1,4 @@
-<theme name="none">
+<theme name="none" plain="true">
   <aliases>
     <alias>--theme-none</alias>
     <alias>--no-color</alias>

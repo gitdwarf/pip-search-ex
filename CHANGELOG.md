@@ -2,6 +2,30 @@
 
 All notable changes to pip-search-ex will be documented in this file.
 
+## [2.0.13] - 2026-10-30
+
+### Bug Fixes
+
+- Starting a search could kill an unrelated program. The old background worker was found with a pattern in which the `.` was a wildcard, so any process whose command line merely mentioned `pip_search_ex/cache_worker.py` (an editor open on that file, say) matched and was stopped with `kill -9`. It now matches only the exact command the worker is started with, `-m pip_search_ex.cache_worker`. Measured: a stand-in process with that path in its command line was killed on every worker start before, and survives now
+- Checked that the worker clean-up is per user: with two users (root and a second account), each user's search replaces only their own worker and never touches the other's (1 worker each throughout; the 2.0.11 code left 3 and 2)
+- Checked that a user theme with `plain="true"` is plain too: 0 escape bytes, against 6047 for the same theme without the attribute
+
+## [2.0.12] - 2026-10-30
+
+### Bug Fixes
+
+- `--no-color` (and `--none`, `--nc`, `--theme-none`) now gives real plain text. It used to print every line wrapped in white colour codes, and the orange filter banner, cyan cache banner and dim legend were hard-coded, so they stayed coloured whatever the theme. Output redirected to a file (`--raw --no-color > packages.txt`) now contains no escape codes at all. Measured over six `--raw` runs (installed, outdated, status banner, exact lookup, OR search, CSV): 0 escape bytes now, 6413 before in the `--installed` table alone. All other themes are unchanged: 42 of 42 runs (21 themes, with and without `--status`) are byte-identical to 2.0.11
+- Plain is now a property of the theme itself: `<theme name="none" plain="true">`. Your own themes can use `plain="true"` too. The three banner colours moved into the same single place as the theme colours (`core/colors.py`) instead of living in the table code
+- The background cache worker could pile up. Before starting a new one, pip-search-ex stops the old one, but it looked the old one up by the `USER` environment variable, which is not set in cron, containers, services and some `su` sessions. There the lookup matched nothing, so every search left another worker (about 300 MB each) running. It now uses your user id. Measured with `USER` unset: 3 workers after 3 starts before, 1 after
+
+## [2.0.11] - 2026-10-30
+
+### Bug Fixes
+
+- `textual` is now a soft dependency. It was imported at the top of `p_s_e.py`, so without it every command crashed with `ModuleNotFoundError`, including `--version`, `--help`, `--raw` and `--raw --raw`. It is now imported only when the TUI is about to start, through one function, `load_tui()`. Without textual: `--version`, `--help`, `--raw` and `--raw --raw` work normally, and running without `--raw` exits with code 1 and a message saying the TUI needs `textual` (0.47 or newer), how to install it, and that `--raw` and `--raw --raw` are still available. The check happens before any network or cache work. An import failure that is not about textual is still raised as a normal error, not hidden
+- Raw themes never needed textual: theme colours are converted to ANSI by plain Python (`core/colors.py`, `core/theme_loader.py`). Measured: `--raw` output with and without textual is byte-identical for the default theme, `--nord`, `--dracula`, `--inverse`, `--no-color`, `--outdated`, `--status` and `--raw --raw`, and identical to the 2.0.10 build
+- `textual` is still listed in the package dependencies, so `pip install pip-search-ex` still gives you the TUI as before
+
 ## [2.0.10] - 2026-10-10
 
 ### Bug Fixes

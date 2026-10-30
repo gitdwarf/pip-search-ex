@@ -94,8 +94,8 @@ def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_tex
     border = theme["border"]
     header = theme["header"]
     default = theme["default"]
-    warning = "\033[38;5;208m"  # Orange color for warning
-    info = "\033[38;5;45m"  # Cyan color for info
+    warning = theme["warning"]
+    info = theme["info"]
     
     def hline(left, mid, right):
         """Line with column dividers (for table structure)"""
@@ -191,7 +191,7 @@ def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_tex
     # Legend -- always last in the banner section, just above the table
     import os
     _is_root = (os.getuid() == 0) if hasattr(os, 'getuid') else False
-    dim = "\033[2m"
+    dim = theme["dim"]
     if _is_root:
         legend_text = "  [D] = distro-managed (check your package manager)"
     else:

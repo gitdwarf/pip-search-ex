@@ -1,7 +1,18 @@
 RESET = "\033[0m"
 
-def build_raw_theme(colors: dict):
-    """Convert hex colors from theme XML to ANSI 256 color codes."""
+WARNING = "\033[38;5;208m"  # orange, filter banner
+INFO = "\033[38;5;45m"      # cyan, cache banner
+DIM = "\033[2m"             # legend line
+
+def build_raw_theme(colors: dict, plain: bool = False):
+    """Convert hex colors from theme XML to ANSI 256 color codes.
+
+    A plain theme (plain="true" in its XML, e.g. none / --no-color) emits no escape
+    codes at all, so output piped to a file or another tool is clean text.
+    """
+    if plain:
+        return {k: "" for k in ("installed", "outdated", "not_installed", "error",
+                                "header", "border", "default", "warning", "info", "dim")}
     def convert(value):
         if not value:
             return ""
@@ -37,4 +48,7 @@ def build_raw_theme(colors: dict):
         "header": convert(colors.get("header")),
         "border": convert(colors.get("border")),
         "default": RESET,
+        "warning": WARNING,
+        "info": INFO,
+        "dim": DIM,
     }

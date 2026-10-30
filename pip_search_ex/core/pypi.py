@@ -387,6 +387,12 @@ def fetch_index(force_refresh=False):
 # BACKGROUND CACHE WORKER MANAGEMENT
 # ---------------------------------------------------------------------------
 
+def _current_user():
+    """The current user as pgrep -u wants it. The uid always exists; $USER often does not
+    (cron, containers, su, services), and a wrong name made pgrep match nothing."""
+    return str(os.getuid()) if hasattr(os, "getuid") else os.getenv("USER", "unknown")
+
+
 def stop_cache_worker():
     """Kill any existing cache worker processes for this user.
     
@@ -397,7 +403,9 @@ def stop_cache_worker():
     try:
         # Find all cache worker processes for this user
         result = subprocess.run(
-            ['pgrep', '-u', os.getenv('USER', 'unknown'), '-f', 'pip_search_ex.cache_worker'],
+            # Exactly how start_cache_worker launches it. '.' escaped: unescaped it matched any
+            # character, so e.g. an editor open on pip_search_ex/cache_worker.py was killed too.
+            ['pgrep', '-u', _current_user(), '-f', '--', r'-m pip_search_ex\.cache_worker'],
             capture_output=True,
             text=True
         )

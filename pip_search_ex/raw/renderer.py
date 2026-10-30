@@ -87,7 +87,7 @@ def run_raw_mode(query, theme_entry, gather_packages, gather_kwargs, filters, ra
         return
 
     # Render table with result count in header
-    theme = build_raw_theme(theme_entry["colors"])
+    theme = build_raw_theme(theme_entry["colors"], theme_entry.get("plain", False))
     rows = [(p["name"], p["latest"], p["status_lines"], p["summary"]) for p in pkgs_display]
     
     # Build filters dict for banners

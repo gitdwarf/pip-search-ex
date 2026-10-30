@@ -3,9 +3,34 @@ import argparse
 from importlib.metadata import version as pkg_version, PackageNotFoundError
 
 from pip_search_ex.core.theme_loader import load_themes
-from pip_search_ex.tui.app import PipSearchApp
 
 THEMES = load_themes("themes")
+
+TUI_MISSING_MESSAGE = """\
+pip-search-ex: the interactive (TUI) mode needs the 'textual' package (0.47 or newer), which is not available.
+
+  Install it with:  pip install textual     (or your distro's python3-textual package)
+
+Without it, raw output still works, with themes:
+  pip-search-ex <query> --raw          table output
+  pip-search-ex <query> --raw --raw    CSV output"""
+
+def load_tui():
+    """Import the TUI, the only part of pip-search-ex that needs textual.
+
+    Returns the PipSearchApp class. If textual is missing (or too old to import),
+    prints how to fix it and how to carry on without it, then exits. Any other
+    import failure is a real bug and is raised as normal.
+    """
+    try:
+        from pip_search_ex.tui.app import PipSearchApp
+    except ImportError as e:
+        if (e.name or "").split(".")[0] != "textual":
+            raise
+        import sys
+        print(TUI_MISSING_MESSAGE, file=sys.stderr)
+        sys.exit(1)
+    return PipSearchApp
 
 def get_version():
     try:
@@ -65,6 +90,9 @@ def main():
         print(f"Warning: theme '{theme_name}' not found or invalid -- falling back to 'default'", file=sys.stderr)
         theme_name = "default"
     theme_entry = THEMES[theme_name]
+
+    # TUI mode needs textual: find out now, before any network or cache work
+    PipSearchApp = None if a.raw else load_tui()
 
     from pip_search_ex.core.pypi import plan_search
     query, or_search, no_live_fetch = plan_search(

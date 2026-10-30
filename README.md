@@ -41,7 +41,9 @@ Or from source:
     cd pip-search-ex
     pip install -e .
 
-Requires Python 3.8+. Dependencies: requests, wcwidth, textual, packaging.
+Requires Python 3.8+. Dependencies: requests, wcwidth, packaging, and textual.
+
+`textual` is only needed for the interactive TUI. `pip install` brings it with the rest, but if it is missing (a source checkout, or you removed it later), `--version`, `--help`, `--raw` and `--raw --raw` all still work, with their themes. Run without `--raw` and pip-search-ex tells you that the TUI needs `textual` and how to install it (`pip install textual`, or your distro's `python3-textual`).
 
 ## Usage
 
@@ -120,7 +122,7 @@ Requires Python 3.8+. Dependencies: requests, wcwidth, textual, packaging.
 
 ## Themes
 
-Built in: `default`, `light-terminal`, `nord`, `solarized` (dark and light), `dracula`, `monokai`, `gruvbox`, `rose-pine` (and Moon, Dawn), `tokyo-night`, `catppuccin` (Latte, Frappe, Macchiato, Mocha), `atom-one` (dark and light), and more. `none` gives plain text.
+Built in: `default`, `light-terminal`, `nord`, `solarized` (dark and light), `dracula`, `monokai`, `gruvbox`, `rose-pine` (and Moon, Dawn), `tokyo-night`, `catppuccin` (Latte, Frappe, Macchiato, Mocha), `atom-one` (dark and light), and more. `none` (also `--no-color`) gives plain text with no escape codes, safe to redirect to a file.
 
     pip-search-ex django --nord
     pip-search-ex flask --theme-solarized
@@ -159,7 +161,7 @@ A valid theme needs all seven colour keys:
       </colors>
     </theme>
 
-Colours are hex values, converted to ANSI 256-colour codes for the terminal.
+Colours are hex values, converted to ANSI 256-colour codes for the terminal. Add `plain="true"` to the `<theme>` tag (as the bundled `none` theme does) for a theme that emits no colour codes at all.
 
 ## Cache
 
