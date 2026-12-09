@@ -1,3 +1,5 @@
+import re
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import importlib.resources as pkg_resources  # Python 3.9+
@@ -8,11 +10,23 @@ REQUIRED_COLOR_KEYS = {
     "header", "border", "default",
 }
 
+# Optional extra colour: <background>, the surface a light="true" theme is drawn on in the TUI
+HEX_COLOUR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
 # User theme directories -- both supported, config dir takes priority over cache dir
 USER_THEME_DIRS = [
     Path.home() / ".cache" / "pip_search_ex" / "themes",   # legacy / cache-adjacent
     Path.home() / ".config" / "pip-search-ex" / "themes",  # XDG-style config
 ]
+
+
+def _flag(root, attribute):
+    """True when the theme tag carries attribute="true" (also 1 or yes).
+
+    plain="true": no colour codes at all (raw mode).
+    light="true": made for a light terminal, so the TUI uses a light background.
+    """
+    return root.attrib.get(attribute, "").strip().lower() in ("true", "1", "yes")
 
 
 def _parse_theme_file(file):
@@ -54,8 +68,12 @@ def _parse_theme_file(file):
         if missing:
             return name, f"missing required colour keys: {', '.join(sorted(missing))}"
 
-        plain = root.attrib.get("plain", "").strip().lower() in ("true", "1", "yes")
-        return name, {"aliases": aliases, "colors": colors, "plain": plain}
+        background = colors.get("background")
+        if background and not HEX_COLOUR.match(background):
+            return name, f"background must be a hex colour like #fafafa, not {background!r}"
+
+        return name, {"aliases": aliases, "colors": colors,
+                      "plain": _flag(root, "plain"), "light": _flag(root, "light")}
 
     except ET.ParseError as e:
         return Path(str(file)).stem, f"XML parse error: {e}"
@@ -74,6 +92,20 @@ def validate_theme_file(file):
     return name, None
 
 
+def _add_theme(themes, file):
+    """Load one theme file into themes. A file that cannot be used is skipped with a one-line
+    warning on stderr, naming the file and why, so a typo in your own theme is not a mystery."""
+    result = _parse_theme_file(file)
+    if result is None:
+        print(f"pip-search-ex: skipped theme {file}: unreadable or empty file", file=sys.stderr)
+        return
+    name, payload = result
+    if isinstance(payload, dict):
+        themes[name] = payload
+    else:
+        print(f"pip-search-ex: skipped theme {file}: {payload}", file=sys.stderr)
+
+
 def load_themes(subfolder: str = "themes"):
     """Load all theme XML files.
 
@@ -83,7 +115,7 @@ def load_themes(subfolder: str = "themes"):
     3. User config themes (~/.config/pip-search-ex/themes/)
 
     Higher-priority themes override lower-priority ones of the same name.
-    Invalid themes are silently skipped -- they never crash PSE.
+    Invalid themes are skipped with a one-line warning on stderr -- they never crash PSE.
 
     Returns:
         dict: {theme_name: {"aliases": [...], "colors": {...}}}
@@ -94,11 +126,7 @@ def load_themes(subfolder: str = "themes"):
     try:
         base = pkg_resources.files("pip_search_ex").joinpath(subfolder)
         for file in base.glob("*.xml"):
-            result = _parse_theme_file(file)
-            if result is not None:
-                name, payload = result
-                if isinstance(payload, dict):
-                    themes[name] = payload
+            _add_theme(themes, file)
     except Exception:
         pass
 
@@ -106,10 +134,6 @@ def load_themes(subfolder: str = "themes"):
     for user_dir in USER_THEME_DIRS:
         if user_dir.exists():
             for file in sorted(user_dir.glob("*.xml")):
-                result = _parse_theme_file(file)
-                if result is not None:
-                    name, payload = result
-                    if isinstance(payload, dict):
-                        themes[name] = payload
+                _add_theme(themes, file)
 
     return themes

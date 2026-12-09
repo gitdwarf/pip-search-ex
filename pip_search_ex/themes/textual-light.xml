@@ -1,4 +1,4 @@
-<theme name="textual-light">
+<theme name="textual-light" light="true">
   <aliases>
     <alias>--theme-textual-light</alias>
     <alias>--textual-light</alias>

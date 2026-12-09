@@ -1,4 +1,4 @@
-<theme name="solarized-light">
+<theme name="solarized-light" light="true">
   <aliases>
     <alias>--theme-solarized-light</alias>
     <alias>--solarized-light</alias>
@@ -13,5 +13,6 @@
     <header>#268bd2</header>
     <border>#93a1a1</border>
     <default>#657b83</default>
+    <background>#fdf6e3</background>
   </colors>
 </theme>

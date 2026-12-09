@@ -1,4 +1,4 @@
-<theme name="catppuccin-latte">
+<theme name="catppuccin-latte" light="true">
   <aliases>
     <alias>--theme-catppuccin-latte</alias>
     <alias>--catppuccin-latte</alias>
@@ -14,5 +14,6 @@
     <header>#1e66f5</header>
     <border>#9ca0b0</border>
     <default>#4c4f69</default>
+    <background>#eff1f5</background>
   </colors>
 </theme>

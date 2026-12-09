@@ -31,6 +31,43 @@
 - **Cache status** -- `--status` shows how complete the local metadata cache is
 - **Self-update notice** -- checked at most once every 24 hours
 
+## Screenshots
+
+A few examples, from a clean test environment with real PyPI data. Two of the packages are deliberately one version behind, to show Outdated.
+
+**Search results.** Six exact lookups at once, with Installed, Outdated and Not Installed side by side.
+<img width="1458" height="391" alt="01-tui-search-results" src="https://github.com/user-attachments/assets/84eb938d-2d78-4bd9-8806-997f7465cbf6" />
+
+**Installed packages.** `--installed` lists what is on the machine, with the latest version and summary wherever the cache knows them. Outdated ones stand out.
+<img width="1458" height="733" alt="02-tui-installed-only" src="https://github.com/user-attachments/assets/5d3c38e5-ec5a-4f9e-8e57-db9bd1aae265" />
+
+**Package actions.** Enter on a package offers what fits its state. Here, an outdated one: update, uninstall or cancel.
+<img width="1458" height="586" alt="03-tui-package-actions" src="https://github.com/user-attachments/assets/87faba5f-fd37-4ede-a109-e801d893017e" />
+
+**Search box.** Press `s` to search again. Several words are an inclusive OR search, exactly as `--raw` treats them.
+<img width="1458" height="586" alt="04-tui-search-box" src="https://github.com/user-attachments/assets/e33b4491-8ced-495a-83d0-c708f9840661" />
+
+**Theme picker.** Press `t` to change theme on the fly.
+<img width="1458" height="782" alt="05-tui-theme-selector" src="https://github.com/user-attachments/assets/113f41be-e0b1-4d3a-8cec-18dab23a7162" />
+
+**Raw table.** `--raw` prints the classic bordered table, with colour-coded status.
+<img width="1477" height="640" alt="06-raw-table" src="https://github.com/user-attachments/assets/a8c378ac-bd2e-49fe-92b5-274d6987ad18" />
+
+**Filters and cache status.** `--outdated --raw --status` in the Nord theme: the filter banner, the cache banner and the table.
+<img width="1477" height="545" alt="07-raw-outdated-status" src="https://github.com/user-attachments/assets/c77787e6-7f1d-4291-9cd1-e3aec30ab82c" />
+
+**CSV.** `--raw --raw` for scripts and pipes: name, version, status, summary.
+<img width="1477" height="234" alt="08-raw-csv" src="https://github.com/user-attachments/assets/236577fa-3702-431a-8a7a-5db22cdf5fcf" />
+
+**No colour.** `--no-color` is plain text with no escape codes at all, safe to redirect to a file.
+<img width="1477" height="640" alt="09-raw-no-color" src="https://github.com/user-attachments/assets/960f6115-d97b-4c67-aa99-da6b918e035a" />
+
+**Every theme, in the TUI.** All 22 built-in themes. The six light themes get a light background in the TUI, from 2.0.14.
+<img width="1824" height="3132" alt="10-themes-tui" src="https://github.com/user-attachments/assets/f50ca39d-151f-4015-8c0e-cf476301dedb" />
+
+**Every theme, in `--raw`.** The same 22 in the raw table. Raw output uses your own terminal background, so the light themes are shown on a light one.
+<img width="1824" height="4628" alt="11-themes-raw" src="https://github.com/user-attachments/assets/18b09c99-9e24-4d1a-95e3-29f8fc2db72f" />
+
 ## Installation
 
     pip install pip-search-ex
@@ -161,7 +198,7 @@ A valid theme needs all seven colour keys:
       </colors>
     </theme>
 
-Colours are hex values, converted to ANSI 256-colour codes for the terminal. Add `plain="true"` to the `<theme>` tag (as the bundled `none` theme does) for a theme that emits no colour codes at all.
+Colours are hex values, converted to ANSI 256-colour codes for the terminal. Add `plain="true"` to the `<theme>` tag (as the bundled `none` theme does) for a theme that emits no colour codes at all. Add `light="true"` for a theme made for a light terminal (as `light-terminal` and `solarized-light` are): the TUI then uses a light background instead of its black one. Add `<background>#fafafa</background>` inside `<colors>` to choose that background (hex, optional; without it Textual's light grey is used). Raw mode always uses your own terminal background.
 
 ## Cache
 

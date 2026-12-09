@@ -1,4 +1,4 @@
-<theme name="light-terminal">
+<theme name="light-terminal" light="true">
   <aliases>
     <alias>--theme-light-terminal</alias>
     <alias>--light-terminal</alias>
@@ -14,5 +14,6 @@
     <header>#0066cc</header>
     <border>#888888</border>
     <default>#000000</default>
+    <background>#ffffff</background>
   </colors>
 </theme>

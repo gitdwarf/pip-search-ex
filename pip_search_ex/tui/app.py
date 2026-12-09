@@ -5,6 +5,7 @@ from textual.containers import Container, Horizontal
 from textual.reactive import reactive
 from textual.screen import ModalScreen
 from textual import events
+from dataclasses import replace
 import subprocess
 import sys
 import os
@@ -335,6 +336,14 @@ class PipSearchApp(App):
         background: black;
     }
 
+    .light-theme Screen {
+        background: $background;
+    }
+
+    .light-theme DataTable:focus {
+        background-tint: transparent;
+    }
+
     DataTable {
         height: 1fr;
     }
@@ -507,10 +516,38 @@ class PipSearchApp(App):
         yield self.table
         yield Footer()
 
+    def _apply_surface(self):
+        """Give the screen the light or dark surface the current theme was made for.
+
+        A theme marked light="true" is made for a light terminal, so it gets Textual's light
+        theme and a light screen background. Every other theme keeps the original dark look.
+        """
+        light = bool(self.theme_entry.get("light"))
+        target = self._surface_theme_name(light)
+        if self.theme != target:
+            self.theme = target
+        self.set_class(light, "light-theme")
+
+    def _surface_theme_name(self, light):
+        """Name of the Textual theme for this surface. A light theme that names its own
+        background colour (a <background> entry in <colors>) gets Textual's light theme repainted
+        with that colour, so the palette sits on the background it was designed for."""
+        if not light:
+            return "textual-dark"
+        background = self.theme_entry["colors"].get("background")
+        if not background:
+            return "textual-light"
+        name = "pse-light-" + background.lstrip("#").lower()
+        if name not in self.available_themes:
+            self.register_theme(replace(self.get_theme("textual-light"), name=name,
+                                        background=background, surface=background, panel=background))
+        return name
+
     def on_mount(self):
+        self._apply_surface()
         self._update_banners()
         self._build_table()
-        
+
         # If launched with initial_search=True, start search in background
         if self.initial_search:
             self.initial_search = False  # Only do this once
@@ -719,6 +756,7 @@ class PipSearchApp(App):
         # Only rebuild if table exists (not during initialization)
         if self.table is not None and new_theme in self.all_themes:
             self.theme_entry = self.all_themes[new_theme]
+            self._apply_surface()
             self._build_table()
 
     def action_request_quit(self):

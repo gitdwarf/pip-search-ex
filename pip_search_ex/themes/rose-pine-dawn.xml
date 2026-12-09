@@ -1,4 +1,4 @@
-<theme name="rose-pine-dawn">
+<theme name="rose-pine-dawn" light="true">
   <aliases>
     <alias>--theme-rose-pine-dawn</alias>
     <alias>--rose-pine-dawn</alias>
@@ -14,5 +14,6 @@
     <header>#907aa9</header>
     <border>#cecacd</border>
     <default>#575279</default>
+    <background>#faf4ed</background>
   </colors>
 </theme>

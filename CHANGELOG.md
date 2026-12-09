@@ -2,6 +2,16 @@
 
 All notable changes to pip-search-ex will be documented in this file.
 
+## [2.0.14] - 2026-12-05
+
+### Bug Fixes
+
+- The light themes now look right in the TUI. The TUI paints its own black screen, so `light-terminal`, `textual-light`, `atom-one-light`, `catppuccin-latte`, `rose-pine-dawn` and `solarized-light` (made for light terminals) were drawn on black. On the dark list background (`#272727`) the black default text of `light-terminal` had a contrast of 1.4 to 1, against 4.5 to 1 as the usual minimum. A theme can now say it is a light theme with `light="true"` on the `<theme>` tag (the six above do). The TUI then uses Textual's light theme and a light background, for the table and for every dialog (package actions, search box, theme picker), and switches with the `t` picker on the fly, dark to light and back
+- Your own themes can use `light="true"` too. Themes without it are not touched: all 16 other built-in themes give a byte-identical TUI screen to 2.0.13, and `--raw` / `--raw --raw` output is byte-identical to 2.0.13 for all 22 built-in themes except `atom-one-light`
+- `atom-one-light` used the pale One Dark greens and yellows (contrast 1.9 and 1.7 to 1 on its own light background). Installed, outdated and error are now the darker One Light shades (`#40813f`, `#9a6a01`, `#c44a3f`), all 4.5 to 1 or better on `#fafafa`. This also changes `--raw` output of that theme
+- Light themes can now name the background they were made for: an optional `<background>` colour inside `<colors>` (hex, like `#fdf6e3`). The TUI paints the screen, the table and the dialogs with it instead of Textual's grey, and the table no longer tints its rows darker. Set on `light-terminal` (`#ffffff`), `atom-one-light` (`#fafafa`), `catppuccin-latte` (`#eff1f5`), `rose-pine-dawn` (`#faf4ed`) and `solarized-light` (`#fdf6e3`); `textual-light` keeps Textual's own light colours. Measured gain on row text, installed / outdated: `catppuccin-latte` 2.1 / 1.7 to 3.0 / 2.3, `rose-pine-dawn` 2.2 / 1.4 to 3.1 / 2.1, `solarized-light` 2.0 / 2.0 to 3.0 / 3.0, `light-terminal` 3.3 / 2.8 to 5.1 / 4.4. Those palettes are the original authors' colours and are left as they are, so some stay below 4.5 (Solarized is low contrast by design). `--raw` ignores `<background>`
+- A theme file PSE cannot use is now skipped with a one-line warning on stderr, naming the file and the reason (for example `pip-search-ex: skipped theme ~/.config/pip-search-ex/themes/x.xml: missing required colour keys: border, default`). Before, it was skipped silently, although the README said there was a warning. A `<background>` that is not a hex colour counts as invalid. Output on stdout is unchanged and a clean theme folder prints nothing. Your own themes already worked from `~/.config/pip-search-ex/themes/`; the README says so
+
 ## [2.0.13] - 2026-10-30
 
 ### Bug Fixes
