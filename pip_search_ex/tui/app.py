@@ -426,6 +426,9 @@ class PipSearchApp(App):
         width: 1fr;
         height: auto;
     }
+    .light-theme .banner-legend {
+        color: #444444;
+    }
     """
 
     # Disable the palette button
@@ -600,15 +603,11 @@ class PipSearchApp(App):
         nolimit_widget.display = self.full_mode
         
         # Show cache status banner ONLY if --status flag was used
-        if hasattr(self, 'show_cache_status') and self.show_cache_status:
-            if self.cache_percent >= 100:
-                basic_widget.update(" ✅ Extended cache complete ")
-                basic_widget.display = True
-            elif self.cache_percent > 0:
-                basic_widget.update(f" 📊 Local extended cache: {self.cache_percent}% complete ")
-                basic_widget.display = True
-            else:
-                basic_widget.display = False
+        # (0% is shown too, exactly as --raw does: a cache under 1% rounds down to 0)
+        if getattr(self, 'show_cache_status', False):
+            from pip_search_ex.core.pypi import cache_status_label
+            basic_widget.update(f" {cache_status_label(self.cache_percent)} ")
+            basic_widget.display = True
         else:
             # No --status flag, hide banner
             basic_widget.display = False
@@ -628,16 +627,20 @@ class PipSearchApp(App):
         The one place the TUI calls gather_packages, so search, filter
         changes and post-install refresh all use the same parameters as --raw.
         """
-        from pip_search_ex.core.pypi import gather_packages
+        from pip_search_ex.core.pypi import gather_packages, IndexUnavailable
         force_refresh, self._force_refresh = self._force_refresh, False
-        return gather_packages(
-            self.search_query,
-            force_refresh=force_refresh,
-            explicit=self.explicit,
-            override_limit=self.full_mode,
-            no_live_fetch=self.no_live_fetch,
-            or_search=self.or_search,
-        )
+        try:
+            return gather_packages(
+                self.search_query,
+                force_refresh=force_refresh,
+                explicit=self.explicit,
+                override_limit=self.full_mode,
+                no_live_fetch=self.no_live_fetch,
+                or_search=self.or_search,
+            )
+        except IndexUnavailable as e:
+            self.call_from_thread(self.notify, str(e), severity="error", timeout=15)
+            return [], False, 0
 
     def _query_text(self):
         """The query as the user would type it (empty for a generated installed list)."""

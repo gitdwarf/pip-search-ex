@@ -8,6 +8,7 @@ from packaging.utils import canonicalize_name
 import subprocess
 import sys
 import os
+import tempfile
 
 try:
     from packaging.version import Version, InvalidVersion
@@ -32,6 +33,55 @@ VERSION_CACHE_FILE = CACHE_DIR / "version_cache.json"
 
 # Global state for cache worker logging preference (set once at startup)
 _ENABLE_CACHE_LOGGING = False
+
+# Every cache file is written through write_json_atomic: a temp file in the cache folder, then a rename.
+TEMP_PREFIX = ".tmp_"
+# Older versions used these temp names; leftovers are still cleaned up.
+LEGACY_TEMP_PATTERNS = (".metadata_tmp_*.json", ".version_tmp_*.json")
+STALE_TEMP_SECONDS = 3600
+
+
+def write_json_atomic(path, obj, private=True):
+    """Write obj as JSON to path so a reader never sees half a file and an interrupted write
+    leaves the old file in place. Raises on failure; callers decide whether that matters.
+
+    private=True gives the file 0600 (as the metadata and version caches always had);
+    private=False gives it the normal permissions for a new file (umask applies).
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(dir=path.parent, prefix=f"{TEMP_PREFIX}{path.name}.", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+            f.flush()
+            os.fsync(f.fileno())
+        if not private:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(temp_path, 0o666 & ~umask)
+        os.replace(temp_path, path)
+    except BaseException:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
+
+
+def remove_stale_temp_files(folder=None, max_age=STALE_TEMP_SECONDS):
+    """Delete temp files left by a write that was killed. Only files older than max_age seconds:
+    a younger one may belong to another PSE process that is writing right now."""
+    import glob
+    folder = Path(folder) if folder else CACHE_DIR
+    now = time.time()
+    for pattern in (f"{TEMP_PREFIX}*",) + LEGACY_TEMP_PATTERNS:
+        for temp_file in glob.glob(str(folder / pattern)):
+            try:
+                if now - os.path.getmtime(temp_file) > max_age:
+                    os.unlink(temp_file)
+            except OSError:
+                pass
 
 def _migrate_cache_structure():
     """One-time migration: Split versions from metadata_db into version_cache.
@@ -73,8 +123,7 @@ def _migrate_cache_structure():
         
         # Update metadata_db (summaries only)
         data["packages"] = new_packages
-        with METADATA_DB_FILE.open("w", encoding="utf-8") as f:
-            json.dump(data, f)
+        write_json_atomic(METADATA_DB_FILE, data)
         
         # DON'T create version_cache - let it be built fresh
         # Versions will be fetched on-demand during searches
@@ -97,24 +146,7 @@ def set_cache_logging(enable):
     _ENABLE_CACHE_LOGGING = enable
     
     # Clean up orphaned temp files (from crashed/killed processes)
-    try:
-        import glob
-        temp_pattern = str(CACHE_DIR / ".metadata_tmp_*.json")
-        for temp_file in glob.glob(temp_pattern):
-            try:
-                os.unlink(temp_file)
-            except Exception:
-                pass
-        
-        # Also clean up version cache temp files
-        temp_pattern = str(CACHE_DIR / ".version_tmp_*.json")
-        for temp_file in glob.glob(temp_pattern):
-            try:
-                os.unlink(temp_file)
-            except Exception:
-                pass
-    except Exception:
-        pass
+    remove_stale_temp_files()
     
     # Auto-cleanup: Delete stale version_cache from v2.0.2 bad migration
     # The bad migration copied stale versions, so check if metadata_db still has versions
@@ -140,6 +172,10 @@ def set_cache_logging(enable):
     _migrate_cache_structure()
 
 CACHE_TTL = 24 * 60 * 60              # 24h -- index ETag refresh
+MISSING_NAME_RECHECK = 60 * 60        # 1h -- recheck a stale index when a typed exact name is not in it
+RETRY_UNKNOWN_AFTER = 24 * 60 * 60    # 24h -- a lookup that found nothing is tried again after this
+VERSION_UNKNOWN = "unknown"           # PyPI answered, but has no such package page
+VERSION_OFFLINE = "offline"           # PyPI could not be asked (network down, timeout, server error)
 META_ENTRY_TTL = 360 * 24 * 60 * 60  # 360 days -- per-entry LRU TTL
 MAX_RESULTS = 200
 
@@ -180,6 +216,11 @@ def _meta_entry_set(db, canon, name, version, summary):
 # SELF-UPDATE CHECK
 # ---------------------------------------------------------------------------
 
+def _notify(text, end="\n"):
+    """Say something to the person on stderr, so stdout stays clean for tables, CSV and pipes."""
+    print(text, end=end, file=sys.stderr, flush=True)
+
+
 def check_self_update():
     """Check if pip-search-ex itself is outdated.
 
@@ -200,97 +241,85 @@ def check_self_update():
         if UPDATE_CHECK_FILE.exists():
             data = json.loads(UPDATE_CHECK_FILE.read_text())
             if time.time() - data.get("checked_at", 0) < UPDATE_CHECK_TTL:
-                # Within TTL -- use cached result, no network call
-                latest_version = data.get("latest_version")
-                if not latest_version or latest_version == installed_version:
-                    return False
-                # Fall through to notify if cached result says outdated
-                # (skip the network fetch below)
-                r = None
-            else:
-                r = "fetch"
-        else:
-            r = "fetch"
-    except Exception:
-        r = "fetch"
-
-    if r == "fetch":
-        try:
-            resp = requests.get(META_URL.format(name="pip-search-ex"), timeout=5)
-            resp.raise_for_status()
-            latest_version = resp.json().get("info", {}).get("version")
-            # Cache the result
-            try:
-                CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                UPDATE_CHECK_FILE.write_text(json.dumps({
-                    "checked_at": time.time(),
-                    "latest_version": latest_version,
-                }))
-            except Exception:
-                pass
-        except Exception:
-            return False
-        
-        if not latest_version or latest_version == installed_version:
-            return False
-        
-        if Version:
-            try:
-                if Version(latest_version) <= Version(installed_version):
-                    return False
-            except InvalidVersion:
+                # Asked PyPI less than 24 hours ago: no network call, and no repeat of the notice
                 return False
-        
-        # Check if installed as root but running as user
-        install_path = None
+    except Exception:
+        pass  # unreadable check file: just ask again
+
+    try:
+        resp = requests.get(META_URL.format(name="pip-search-ex"), timeout=5)
+        resp.raise_for_status()
+        latest_version = resp.json().get("info", {}).get("version")
+        # Cache the result
         try:
-            dist = importlib.metadata.distribution("pip-search-ex")
-            install_path = Path(dist._path).parent
+            write_json_atomic(UPDATE_CHECK_FILE, {
+                "checked_at": time.time(),
+                "latest_version": latest_version,
+            }, private=False)
         except Exception:
             pass
-        
-        needs_root = False
-        if install_path and not os.access(install_path, os.W_OK):
-            needs_root = True
-        
-        if needs_root:
-            print(f"\n⚠️  pip-search-ex {latest_version} is available (you have {installed_version})")
-            print("Run with sudo/root to update: sudo pip install --upgrade pip-search-ex\n")
-            return False
-        
-        # Prompt with 5-second timeout
-        print(f"\n⚠️  pip-search-ex {latest_version} is available (you have {installed_version})")
-        print("Update now? [Y/n] (auto-decline in 5s): ", end="", flush=True)
-        
-        import select
-        if sys.stdin.isatty():
-            ready, _, _ = select.select([sys.stdin], [], [], 5.0)
-            if ready:
-                response = sys.stdin.readline().strip().lower()
-            else:
-                print("\n(timed out)")
-                return False
-        else:
-            # Non-interactive, skip
-            print("(non-interactive)")
-            return False
-        
-        if response in ('', 'y', 'yes'):
-            print("Updating pip-search-ex...")
-            result = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--upgrade", "pip-search-ex"],
-                capture_output=True,
-                text=True
-            )
-            if result.returncode == 0:
-                print("✓ Updated! Restarting with your search...\n")
-                # Re-execute with same arguments
-                os.execv(sys.executable, [sys.executable] + sys.argv)
-            else:
-                print(f"✗ Update failed: {result.stderr}\n")
-        
-        print()
+    except Exception:
         return False
+    
+    if not latest_version or latest_version == installed_version:
+        return False
+    
+    if Version:
+        try:
+            if Version(latest_version) <= Version(installed_version):
+                return False
+        except InvalidVersion:
+            return False
+    
+    # Check if installed as root but running as user
+    install_path = None
+    try:
+        dist = importlib.metadata.distribution("pip-search-ex")
+        install_path = Path(dist._path).parent
+    except Exception:
+        pass
+    
+    needs_root = False
+    if install_path and not os.access(install_path, os.W_OK):
+        needs_root = True
+    
+    _notify(f"\n⚠️  pip-search-ex {latest_version} is available (you have {installed_version})")
+
+    if needs_root:
+        _notify("Run with sudo/root to update: sudo pip install --upgrade pip-search-ex\n")
+        return False
+
+    # Only ask when a person is there to answer: stdin and stdout both terminals.
+    # Piped or redirected runs get the one-line notice on stderr and nothing else.
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+
+    # Prompt with 5-second timeout
+    _notify("Update now? [Y/n] (auto-decline in 5s): ", end="")
+
+    import select
+    ready, _, _ = select.select([sys.stdin], [], [], 5.0)
+    if not ready:
+        _notify("\n(timed out)")
+        return False
+    response = sys.stdin.readline().strip().lower()
+
+    if response in ('', 'y', 'yes'):
+        _notify("Updating pip-search-ex...")
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--upgrade", "pip-search-ex"],
+            capture_output=True,
+            text=True
+        )
+        if result.returncode == 0:
+            _notify("✓ Updated! Restarting with your search...\n")
+            # Re-execute with same arguments
+            os.execv(sys.executable, [sys.executable] + sys.argv)
+        else:
+            _notify(f"✗ Update failed: {result.stderr}\n")
+
+    _notify("")
+    return False
 
 
 def package_needs_root(package_name):
@@ -327,8 +356,10 @@ def package_needs_root(package_name):
 # INDEX FETCHING
 # ---------------------------------------------------------------------------
 
-def fetch_index(force_refresh=False):
-    """Fetch PyPI simple index (list of package names only)."""
+def fetch_index(force_refresh=False, max_age=CACHE_TTL, timeout=20):
+    """Fetch PyPI simple index (list of package names only).
+
+    max_age: the cached copy is used without any network call while it is younger than this."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache = {}
     headers = dict(HEADERS)
@@ -339,7 +370,7 @@ def fetch_index(force_refresh=False):
                 cache = json.load(f)
 
             fetched_at = cache.get("fetched_at", 0)
-            if (time.time() - fetched_at) < CACHE_TTL and cache.get("data"):
+            if (time.time() - fetched_at) < max_age and cache.get("data"):
                 return cache["data"].get("projects", [])
 
             if cache.get("etag"):
@@ -350,14 +381,13 @@ def fetch_index(force_refresh=False):
             cache = {}
 
     try:
-        r = requests.get(INDEX_URL, headers=headers, timeout=20)
+        r = requests.get(INDEX_URL, headers=headers, timeout=timeout)
         if r.status_code == 304 and cache:
             # Data unchanged -- warm-restart the TTL so we don't hit the
             # network again until CACHE_TTL seconds from now
             try:
                 cache["fetched_at"] = time.time()
-                with INDEX_CACHE_FILE.open("w", encoding="utf-8") as f:
-                    json.dump(cache, f)
+                write_json_atomic(INDEX_CACHE_FILE, cache, private=False)
             except Exception:
                 pass
             return cache["data"].get("projects", [])
@@ -366,21 +396,19 @@ def fetch_index(force_refresh=False):
         data = r.json()
 
         try:
-            with INDEX_CACHE_FILE.open("w", encoding="utf-8") as f:
-                json.dump({
-                    "fetched_at": time.time(),
-                    "etag": r.headers.get("ETag"),
-                    "last_modified": r.headers.get("Last-Modified"),
-                    "data": data,
-                }, f)
+            write_json_atomic(INDEX_CACHE_FILE, {
+                "fetched_at": time.time(),
+                "etag": r.headers.get("ETag"),
+                "last_modified": r.headers.get("Last-Modified"),
+                "data": data,
+            }, private=False)
         except Exception:
             pass
 
         return data.get("projects", [])
     except requests.RequestException:
-        if cache:
-            return cache.get("data", {}).get("projects", [])
-        raise
+        # Offline: an old copy beats nothing. With no copy at all the caller gets [] and says so.
+        return cache.get("data", {}).get("projects", []) if cache else []
 
 
 # ---------------------------------------------------------------------------
@@ -505,78 +533,6 @@ def load_metadata_db_with_index():
         return {}, []
 
 
-
-
-
-
-def _background_sync_worker(force_refresh=False):
-    """Worker function that runs the incremental metadata sync in background.
-    
-    Fetches metadata for packages NOT in cache (regardless of when added to PyPI).
-    """
-    try:
-        # Load existing DB and index snapshot
-        db, old_index_snapshot = load_metadata_db_with_index()
-        
-        # Get current index
-        projects = fetch_index(force_refresh)
-        
-        # Find packages missing from cache
-        # (Don't just check for new additions to PyPI - fill in ALL gaps!)
-        packages_to_fetch = []
-        for p in projects:
-            canon = canonicalize_name(p["name"])
-            if canon not in db:
-                packages_to_fetch.append(p["name"])
-        
-        total_missing = len(packages_to_fetch)
-        
-        if total_missing == 0 and not force_refresh:
-            # Cache is complete!
-            try:
-                METADATA_DB_LOCK.unlink()
-            except Exception:
-                pass
-            return
-        
-        # Fetch metadata for missing packages
-        completed = 0
-        
-        with ThreadPoolExecutor(max_workers=20) as executor:
-            futures = {
-                executor.submit(fetch_single_metadata, name): name
-                for name in packages_to_fetch
-            }
-            
-            for future in as_completed(futures):
-                pkg = future.result()
-                if pkg:
-                    canonical = canonicalize_name(pkg["name"])
-                    _meta_entry_set(db, canonical, pkg.get("name", canonical), pkg.get("version", "unknown"), pkg.get("summary", ""))
-                
-                completed += 1
-                
-                # Save progress periodically (every 1000 packages)
-                if completed % 1000 == 0:
-                    _save_incremental_progress(db, projects)
-        
-        # Save final DB
-        _save_incremental_progress(db, projects)
-        
-        # Remove lock
-        try:
-            METADATA_DB_LOCK.unlink()
-        except Exception:
-            pass
-            
-    except Exception:
-        # Clean up lock on error
-        try:
-            METADATA_DB_LOCK.unlink()
-        except Exception:
-            pass
-
-
 def _save_incremental_progress(packages_dict, index_snapshot=None):
     """Save metadata DB (packages only -- no index_snapshot embedded).
 
@@ -585,30 +541,10 @@ def _save_incremental_progress(packages_dict, index_snapshot=None):
     metadata_db.json to balloon to 40MB+.
     """
     try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
-        import tempfile
-        temp_fd, temp_path = tempfile.mkstemp(dir=CACHE_DIR, prefix='.metadata_tmp_', suffix='.json')
-
-        try:
-            with os.fdopen(temp_fd, 'w', encoding='utf-8') as f:
-                json.dump({
-                    "timestamp": time.time(),
-                    "packages": packages_dict,
-                }, f)
-                f.flush()
-                os.fsync(f.fileno())
-
-            import shutil
-            shutil.move(temp_path, str(METADATA_DB_FILE))
-
-        except Exception:
-            try:
-                os.unlink(temp_path)
-            except Exception:
-                pass
-            raise
-
+        write_json_atomic(METADATA_DB_FILE, {
+            "timestamp": time.time(),
+            "packages": packages_dict,
+        })
     except Exception:
         pass
 
@@ -644,33 +580,19 @@ def save_version_cache(versions):
         versions: Dict of {canonical_name: version_string}
     """
     try:
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        
-        # Atomic write (temp + rename)
-        import tempfile
-        temp_fd, temp_path = tempfile.mkstemp(dir=CACHE_DIR, prefix='.version_tmp_', suffix='.json')
-        
-        try:
-            with os.fdopen(temp_fd, 'w', encoding='utf-8') as f:
-                json.dump({
-                    "timestamp": time.time(),
-                    "versions": versions,
-                }, f)
-                f.flush()
-                os.fsync(f.fileno())
-            
-            import shutil
-            shutil.move(temp_path, str(VERSION_CACHE_FILE))
-            
-        except Exception:
-            try:
-                os.unlink(temp_path)
-            except Exception:
-                pass
-            raise
-            
+        write_json_atomic(VERSION_CACHE_FILE, {
+            "timestamp": time.time(),
+            "versions": versions,
+        })
     except Exception:
         pass  # Don't fail if we can't save
+
+
+def cache_status_label(cache_percent):
+    """The --status banner text, shared by --raw and the TUI so they always say the same thing."""
+    if cache_percent >= 100:
+        return "✅ Extended cache complete"
+    return f"📊 Local extended cache: {cache_percent}% complete"
 
 
 def is_cache_complete():
@@ -901,6 +823,15 @@ def installed_state(installed_map, name, latest):
     }
 
 
+def _is_stale_nothing(entry):
+    """A cached lookup that found nothing (unknown version, no summary) older than a day.
+
+    Versions before this one also stored failed requests this way, so such entries are
+    tried again; a package PyPI really has no page for costs one small request a day."""
+    return (entry.get("version") == VERSION_UNKNOWN and not entry.get("summary")
+            and time.time() - entry.get("fetched", 0) > RETRY_UNKNOWN_AFTER)
+
+
 def _result_row(installed_map, name, latest, summary):
     """One search result row: the only place a row is assembled."""
     row = {"name": name, "latest": latest, "summary": summary}
@@ -946,6 +877,40 @@ def _is_fuzzy_match(query, pkg_name):
 # BASIC SEARCH (Fast, Name-Only)
 # ---------------------------------------------------------------------------
 
+_SEPARATORS = str.maketrans("-.", "__")
+FEW_NAMES = 20
+
+
+def names_in_index(names, projects):
+    """The given names that exist in the index (case, - _ . ignored); names keep their spelling.
+
+    The index holds about a million names. For a few typed names it is joined into one string
+    and searched in C (0.1 s); for many names a set is built (0.4 s). Same rule as _normalize_name."""
+    if len(names) > FEW_NAMES:
+        known = {_normalize_name(p["name"]) for p in projects}
+        return [n for n in names if _normalize_name(n) in known]
+    blob = "\n" + "\n".join(p["name"] for p in projects).lower().translate(_SEPARATORS) + "\n"
+    return [n for n in names if "\n" not in n and f"\n{_normalize_name(n)}\n" in blob]
+
+
+def recheck_index_for_names(names, projects):
+    """A typed exact name that is not in the index may be a brand new package.
+
+    Ask PyPI once more, but only if our copy is older than MISSING_NAME_RECHECK
+    (a conditional request: a 304 reply costs almost nothing). Returns the projects to use."""
+    if projects and len(names_in_index(names, projects)) < len(names):
+        return fetch_index(max_age=MISSING_NAME_RECHECK, timeout=5)   # best effort, never a long wait
+    return projects
+
+
+class IndexUnavailable(Exception):
+    """First run with no network: there is no package index to search yet."""
+
+    def __init__(self):
+        super().__init__("Could not fetch the PyPI package index on first run. "
+                         "Check your network connection and try again.")
+
+
 def unified_search(query, projects, installed_map, explicit=False, override_limit=False, no_fetch=False, or_search=False):
     """Unified search: name-first with opportunistic metadata search.
     
@@ -959,7 +924,8 @@ def unified_search(query, projects, installed_map, explicit=False, override_limi
     """
     # Handle query as list (specific packages) or string (search term)
     if isinstance(query, list) and or_search:
-        # OR search: each term is a separate fuzzy substring match, results unioned
+        # OR search: each term is a separate match (exact with --explicit), results unioned
+        matches = _is_explicit_match if explicit else _is_fuzzy_match
         seen = set()
         name_matches = []
         for term in query:
@@ -968,12 +934,17 @@ def unified_search(query, projects, installed_map, explicit=False, override_limi
                 continue
             for p in projects:
                 name = p["name"]
-                if _is_fuzzy_match(t, name) and name not in seen:
+                if matches(t, name) and name not in seen:
                     seen.add(name)
                     name_matches.append(name)
     elif isinstance(query, list):
-        # Exact list lookup (--installed, --packages)
+        # Exact list lookup (--packages, or the generated installed list)
         name_matches = query
+        if not no_fetch and projects:
+            # Typed names (--packages) must exist on PyPI, whatever the Explicit toggle says.
+            # The generated installed list (cache only, no_fetch) is left alone: it may
+            # hold local packages that are not in the index.
+            name_matches = names_in_index(query, projects)
     else:
         # Query is a string - do normal fuzzy/explicit matching
         q = query.strip().lower()
@@ -1033,7 +1004,10 @@ def unified_search(query, projects, installed_map, explicit=False, override_limi
     for name in all_matches:
         canon = canonicalize_name(name)
         cached = _meta_entry_get(db, canon)
-        
+        if cached and _is_stale_nothing(cached):
+            cached = None   # found nothing last time: ask again
+            version_cache.pop(canon, None)
+
         if cached:
             # Use cached data
             installed_version = _installed_version(installed_map, canon)
@@ -1077,7 +1051,8 @@ def unified_search(query, projects, installed_map, explicit=False, override_limi
                 latest = pkg.get("version", "unknown")
                 summary = pkg.get("summary", "")
 
-                _meta_entry_set(db, canon, name, latest, summary)
+                if not pkg.get("failed"):
+                    _meta_entry_set(db, canon, name, latest, summary)
 
                 results.append(_result_row(installed_map, name, latest, summary))
 
@@ -1097,7 +1072,11 @@ def unified_search(query, projects, installed_map, explicit=False, override_limi
 
 def fetch_single_metadata(name, session=None):
     """Fetch metadata for one package.
-    
+
+    Returns {name, version, summary}. Two kinds of "nothing": version "unknown" means PyPI
+    answered 404 (safe to remember); version "offline" with failed=True means PyPI could not be
+    asked, which says nothing about the package, so callers must not remember it.
+
     Args:
         name: Package name
         session: Optional requests.Session for connection reuse (recommended for batch fetching)
@@ -1109,11 +1088,15 @@ def fetch_single_metadata(name, session=None):
         info = r.json().get("info", {})
         return {
             "name": name,
-            "version": info.get("version", "unknown"),
+            "version": info.get("version", VERSION_UNKNOWN),
             "summary": (info.get("summary") or "").strip(),
         }
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:
+            return {"name": name, "version": VERSION_UNKNOWN, "summary": ""}
+        return {"name": name, "version": VERSION_OFFLINE, "summary": "", "failed": True}
     except Exception:
-        return {"name": name, "version": "unknown", "summary": ""}
+        return {"name": name, "version": VERSION_OFFLINE, "summary": "", "failed": True}
 
 
 # ---------------------------------------------------------------------------
@@ -1142,7 +1125,11 @@ def plan_search(words=None, packages=None, installed=False, outdated=False):
     or_search = False
     no_live_fetch = False
     if packages:
-        query = [p.lower() for p in packages]
+        # each package once, in the order given (Requests, requests and REQUESTS are one package)
+        first_seen = {}
+        for p in packages:
+            first_seen.setdefault(_normalize_name(p), p.lower())
+        query = list(first_seen.values())
     elif len(words) > 1:
         query = [w.lower() for w in words]
         or_search = True
@@ -1202,9 +1189,15 @@ def gather_packages(
         progress("Searching")
         installed_map = build_installed_map()
         _, cache_percent = is_cache_complete()
-        if or_search:
-            # OR search needs the full index for fuzzy matching
+        typed_names = not or_search and not no_live_fetch   # --packages
+        if or_search or typed_names:
+            # OR search needs the full index for matching, and typed exact names
+            # are checked against it so unknown ones show nothing
             projects = fetch_index(force_refresh)
+            if not projects:
+                raise IndexUnavailable()
+            if typed_names or (or_search and explicit):
+                projects = recheck_index_for_names(query, projects)
         else:
             projects = []
         results = unified_search(query, projects, installed_map, explicit, override_limit, no_fetch=no_live_fetch, or_search=or_search)
@@ -1217,16 +1210,11 @@ def gather_packages(
     if first_run:
         progress("First run: fetching package index from PyPI (one-time, ~40MB)...")
     projects = fetch_index(force_refresh)
+    if explicit and query.strip():
+        projects = recheck_index_for_names([query.strip()], projects)
 
     if first_run and not projects:
-        # Index fetch failed on first run -- tell the user clearly
-        import sys
-        print(
-            "\nCould not fetch the PyPI package index on first run.\n"
-            "Check your network connection and try again.\n",
-            file=sys.stderr
-        )
-        return [], False, 0
+        raise IndexUnavailable()
     
     progress("Checking installed packages")
     installed_map = build_installed_map()

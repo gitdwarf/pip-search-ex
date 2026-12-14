@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import argparse
+import os
+import sys
 from importlib.metadata import version as pkg_version, PackageNotFoundError
 
 from pip_search_ex.core.theme_loader import load_themes
@@ -27,7 +29,6 @@ def load_tui():
     except ImportError as e:
         if (e.name or "").split(".")[0] != "textual":
             raise
-        import sys
         print(TUI_MISSING_MESSAGE, file=sys.stderr)
         sys.exit(1)
     return PipSearchApp
@@ -86,20 +87,32 @@ def main():
     a = parse_args()
     theme_name = a.theme
     if theme_name not in THEMES:
-        import sys
         print(f"Warning: theme '{theme_name}' not found or invalid -- falling back to 'default'", file=sys.stderr)
         theme_name = "default"
     theme_entry = THEMES[theme_name]
 
+    # Too narrow for any table or the TUI: fall back to CSV and say so
+    import shutil
+    from pip_search_ex.raw.table import MIN_TABLE_COLS
+    term_cols = shutil.get_terminal_size(fallback=(120, 40)).columns
+    if term_cols < MIN_TABLE_COLS and a.raw < 2:
+        a.raw = 2
+        print(f"Note: this terminal is only {term_cols} columns wide and the table and TUI need "
+              f"at least {MIN_TABLE_COLS}, so output was switched to CSV (--raw --raw).", file=sys.stderr)
+
     # TUI mode needs textual: find out now, before any network or cache work
     PipSearchApp = None if a.raw else load_tui()
+    from pip_search_ex.core.terminal import smart_colour_depth
 
     from pip_search_ex.core.pypi import plan_search
     query, or_search, no_live_fetch = plan_search(
         a.query, packages=a.packages, installed=a.installed, outdated=a.outdated)
 
+    # --packages is an exact lookup, so it is --explicit for the search core
+    explicit = a.explicit or bool(a.packages)
+
     # Set cache logging preference (core state, set once at startup)
-    from pip_search_ex.core.pypi import set_cache_logging, check_self_update, gather_packages
+    from pip_search_ex.core.pypi import set_cache_logging, check_self_update, gather_packages, IndexUnavailable
     set_cache_logging(a.status)
 
     # Self-update check (before anything else)
@@ -108,7 +121,7 @@ def main():
     # Shared kwargs for gather_packages (core search params only)
     gather_kwargs = dict(
         force_refresh=a.flush,
-        explicit=a.explicit,
+        explicit=explicit,
         override_limit=a.full,
         no_live_fetch=no_live_fetch,
         or_search=or_search,
@@ -127,14 +140,25 @@ def main():
     if a.raw:
         # Raw mode: pass function + params, it handles everything
         from pip_search_ex.raw.renderer import run_raw_mode
-        run_raw_mode(query, theme_entry, gather_packages, gather_kwargs, filters, raw_level=a.raw)
+        try:
+            run_raw_mode(query, theme_entry, gather_packages, gather_kwargs, filters, raw_level=a.raw)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            # The reader (head, a closed pager) stopped early. That is normal, not an error:
+            # point stdout at /dev/null so the exit flush stays quiet, and leave.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            sys.exit(0)
+        except IndexUnavailable as e:
+            print(f"\n{e}\n", file=sys.stderr)
+            sys.exit(1)
     else:
         # TUI mode: Launch immediately with empty data, search in background
         # This prevents blocking before TUI even starts
+        smart_colour_depth()
         app = PipSearchApp(
             [],  # Start with empty results
             theme_entry, THEMES, query,
-            explicit=a.explicit,
+            explicit=explicit,
             installed_only=a.installed,
             outdated_only=a.outdated,
             full_mode=a.full,
@@ -149,7 +173,6 @@ def main():
         
         # Force exit to kill any lingering threads
         # os._exit(0) bypasses cleanup and kills ThreadPoolExecutor workers immediately
-        import os
         os._exit(0)
 
 if __name__ == "__main__":

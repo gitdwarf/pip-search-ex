@@ -6,7 +6,7 @@
 
 - **One search, two front ends** -- the TUI, `--raw` and `--raw --raw` (CSV) all run the same core search. They differ only in how the results are drawn
 - **Works immediately** -- every package name on PyPI is searchable from the first run; descriptions fill in as the cache grows
-- **Gentle on PyPI** -- ETag-validated index, a browser-style metadata cache, and a rate-limited background worker. Never a request storm
+- **Gentle on PyPI** -- ETag-validated index, a browser-style metadata cache, and a rate-limited background worker. Never a request storm. The price is that anything not cached yet is fetched one request every 0.15 seconds, so a broad `--full` search on a cold cache is slow by design (about 720 matches took 110 seconds) and takes a second or two once cached
 - **No surprises** -- the status column tells you what is installed, what is outdated, and who installed it
 
 ## What it does
@@ -78,7 +78,7 @@ Or from source:
     cd pip-search-ex
     pip install -e .
 
-Requires Python 3.8+. Dependencies: requests, wcwidth, packaging, and textual.
+Requires Python 3.10+. Dependencies: requests, wcwidth, packaging, and textual.
 
 `textual` is only needed for the interactive TUI. `pip install` brings it with the rest, but if it is missing (a source checkout, or you removed it later), `--version`, `--help`, `--raw` and `--raw --raw` all still work, with their themes. Run without `--raw` and pip-search-ex tells you that the TUI needs `textual` and how to install it (`pip install textual`, or your distro's `python3-textual`).
 
@@ -118,11 +118,11 @@ Requires Python 3.8+. Dependencies: requests, wcwidth, packaging, and textual.
 | Flag | Action |
 |---|---|
 | `--raw` | Table output. Twice (`--raw --raw`) gives CSV |
-| `--packages`, `-p` | Exact lookup of one or more package names |
-| `--explicit` | Exact name match only (case-insensitive; `-` `_` `.` equivalent) |
+| `--packages`, `-p` | Exact lookup of one or more package names (same matching as `--explicit`; names PyPI does not have show nothing) |
+| `--explicit` | Exact name match only (case-insensitive; `-` `_` `.` equivalent); with several words each must match a name exactly |
 | `--installed` | Only installed packages |
 | `--outdated` | Only outdated packages |
-| `--full` | Return every match instead of the first 200 |
+| `--full` | Return every match instead of the first 200 (slow the first time on a broad query, by design: see Philosophy) |
 | `--status` | Show the cache status banner |
 | `--flush` | Force a fresh download of the PyPI index |
 | `--version` | Print the version |
@@ -167,7 +167,9 @@ Built in: `default`, `light-terminal`, `nord`, `solarized` (dark and light), `dr
     pip-search-ex pandas --light-terminal   # same thing
     pip-search-ex requests --no-color
 
-Each theme has several alias flags (for example `--nord`, `--theme-nord`, `--tn`).
+Each theme has several alias flags (for example `--nord`, `--theme-nord`, `--tnrd`).
+
+The TUI needs a terminal that reports 256 colours; with only 8 colours every theme looks much the same. PSE asks for 256 itself when `TERM` is plain `xterm` (the xterm default) or the terminal's terminfo says it has them. The linux console, `screen` and `vt100` are left as they are. For full 24-bit colour set `COLORTERM=truecolor`.
 
 ### Custom themes
 

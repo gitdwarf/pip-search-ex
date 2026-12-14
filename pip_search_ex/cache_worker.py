@@ -94,7 +94,7 @@ def fetch_chunk(chunk):
     for pkg_name in chunk:
         try:
             metadata = fetch_single_metadata(pkg_name, session=session)
-            if metadata:
+            if metadata and not metadata.get("failed"):   # a failed request says nothing: try again next run
                 cache_var[canonicalize_name(pkg_name)] = metadata
             time.sleep(REQUEST_DELAY)
         except Exception as e:

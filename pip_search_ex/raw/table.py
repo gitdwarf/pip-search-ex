@@ -7,6 +7,10 @@ def wrap_cell(text, width):
     if not text:
         return [""]
 
+    # Control characters (tab, newline, ESC ...) have no width and would break the box
+    # (or inject terminal escape codes from a package summary): show them as spaces.
+    text = "".join(" " if wcwidth(ch) < 0 else ch for ch in text)
+
     lines = []
     current = ""
     current_width = 0
@@ -66,6 +70,48 @@ def pad_block(lines, width, height):
         out.append(" " * width)
     return out
 
+# Narrowest terminal the four-column table fits in without overflowing:
+# NAME 10 + VERSION 12 + STATUS 20 + SUMMARY 10 + 13 for borders and padding.
+FULL_LAYOUT_MIN_COLS = 65
+COMPACT_MIN_LINE = 22
+MIN_TABLE_COLS = COMPACT_MIN_LINE + 2   # narrower than this, no table layout fits
+
+def row_color_for(status_lines, theme):
+    """Pick the row colour from the last status line (empty means Not Installed)."""
+    status_head = status_lines[-1].split(" ", 1)[0] if status_lines else "Not"
+    if status_head in ("Installed", "Newer"):
+        return theme["installed"]
+    if status_head == "Outdated":
+        return theme["outdated"]
+    if status_head == "Error":
+        return theme["error"]
+    return theme["not_installed"]
+
+def print_compact_rows(rows, theme, line_width):
+    """Narrow terminals: one block per package (name, version and status, then summary)."""
+    border, header, default = theme["border"], theme["header"], theme["default"]
+    inner = line_width - 2
+
+    def emit(color, text):
+        print(f"{border}│{default} {color}{pad_block([text], inner, 1)[0]}{default} {border}│{default}")
+
+    title = "PACKAGES".center(inner)
+    print(f"{border}│{default} {header}{title}{default} {border}│{default}")
+    print(f"{border}├{'─' * line_width}┤{default}")
+    for idx, (name, version, status_lines, summary) in enumerate(rows):
+        color = row_color_for(status_lines, theme)
+        status = " ".join(status_lines)
+        for ln in wrap_cell(name, inner):
+            emit(color, ln)
+        for ln in wrap_cell(f"{version}  {status}".strip(), inner - 2):
+            emit(color, "  " + ln)
+        if summary:
+            for ln in wrap_cell(summary, inner - 2):
+                emit(color, "  " + ln)
+        if idx < len(rows) - 1:
+            print(f"{border}├{'─' * line_width}┤{default}")
+    print(f"{border}└{'─' * line_width}┘{default}")
+
 def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_text=None, filters=None):
     """Print formatted table with proper color coding and wrapping.
     
@@ -78,8 +124,9 @@ def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_tex
         filters: Dict with 'installed', 'outdated', 'query' keys for filter banners
     """
     import shutil
-    cols, _ = shutil.get_terminal_size(fallback=(120, 40))
-    cols = max(cols - 2, 60)
+    term_cols, _ = shutil.get_terminal_size(fallback=(120, 40))
+    compact = term_cols < FULL_LAYOUT_MIN_COLS
+    cols = max(term_cols - 2, 60)
 
     VER_WIDTH = 12
     STATUS_WIDTH = 20
@@ -108,11 +155,15 @@ def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_tex
             f"{right}{default}"
         )
     
+    # Width between the outer corners: (NAME+2) + │ + (VER+2) + │ + (STATUS+2) + │ + (SUMMARY+2)
+    # = columns + padding (8) + dividers (3). Compact layout simply fills the terminal.
+    if compact:
+        line_width = max(term_cols - 2, COMPACT_MIN_LINE)
+    else:
+        line_width = NAME_WIDTH + VER_WIDTH + STATUS_WIDTH + SUMMARY_WIDTH + 8 + 3
+
     def hline_solid(left, right):
         """Solid line for banner separators (no column dividers)"""
-        # Line width: (NAME+2) + │ + (VER+2) + │ + (STATUS+2) + │ + (SUMMARY+2)
-        # = columns (116) + padding (8) + dividers (3)
-        line_width = NAME_WIDTH + VER_WIDTH + STATUS_WIDTH + SUMMARY_WIDTH + 8 + 3
         return f"{border}{left}{'─' * line_width}{right}{default}"
 
     # Add blank line before table for readability
@@ -122,10 +173,16 @@ def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_tex
     print(hline_solid("┌", "┐"))
     
     # Target width for banners (should match hline solid width)
-    banner_target_width = NAME_WIDTH + VER_WIDTH + STATUS_WIDTH + SUMMARY_WIDTH + 8 + 3
+    banner_target_width = line_width
     
     # Helper to print left-aligned banner content
     def print_banner_left(text, color=info, print_separator=True, width_adjust=0):
+        if compact and wcswidth(text) > banner_target_width:
+            # Narrow terminal: wrap the banner instead of cutting it off
+            *head, last = wrap_cell(text, banner_target_width)
+            for ln in head:
+                print_banner_left(ln, color, False, width_adjust)
+            text = last
         # Use wcswidth for accurate display width (handles emoji correctly)
         text_display_width = wcswidth(text)
         if text_display_width < 0:
@@ -183,10 +240,8 @@ def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_tex
     
     # Show status banner (if --status flag active)
     if will_show_status_banner:
-        if cache_percent >= 100:
-            print_banner_left("✅ Extended cache complete", info, print_separator=False)
-        else:
-            print_banner_left(f"📊 Local extended cache: {cache_percent}% complete", info, print_separator=False)
+        from pip_search_ex.core.pypi import cache_status_label
+        print_banner_left(cache_status_label(cache_percent), info, print_separator=False)
 
     # Legend -- always last in the banner section, just above the table
     import os
@@ -198,6 +253,11 @@ def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_tex
         legend_text = "  [S] = system/root pip install  |  [D] = distro-managed (check your package manager)"
     print(hline_solid("├", "┤"))
     print_banner_left(legend_text, color=dim, print_separator=False)
+
+    if compact:
+        print(hline_solid("├", "┤"))
+        print_compact_rows(rows, theme, line_width)
+        return
 
     # Transition line from banners to table (with column dividers ┬)
     print(hline("├", "┬", "┤"))
@@ -219,22 +279,7 @@ def print_table(rows, theme, basic_mode=False, cache_percent=0, result_count_tex
 
     # Data rows
     for idx, (name, version, status_lines, summary) in enumerate(rows):
-        # Determine row color based on status
-        # Handle all cases: Installed, Outdated, Newer, Not Installed
-        if status_lines and len(status_lines) > 0:
-            status_head = status_lines[-1].split(" ", 1)[0]
-        else:
-            # Empty status_lines means "Not Installed"
-            status_head = "Not"  # Matches "Not Installed"
-            
-        if status_head in ("Installed", "Newer"):
-            row_color = theme["installed"]
-        elif status_head == "Outdated":
-            row_color = theme["outdated"]
-        elif status_head == "Error":
-            row_color = theme["error"]
-        else:
-            row_color = theme["not_installed"]
+        row_color = row_color_for(status_lines, theme)
 
         # Wrap cells
         name_lines = wrap_cell(name, NAME_WIDTH)
